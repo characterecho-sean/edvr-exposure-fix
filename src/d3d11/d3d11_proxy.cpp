@@ -115,19 +115,24 @@ BOOL CALLBACK initOnceCallback(PINIT_ONCE, PVOID, PVOID*) {
     edvr::breadcrumb("gfx: first export call, opening log");
     edvr::Config& cfg = edvr::Config::get();
     cfg.init(*g_moduleDir);
-    edvr::Log::get().open(cfg.logDir(), edvr::kModuleD3D11, L"gfx");
+    edvr::Log::get().open(cfg.logDir(), L"gfx");
     edvr::Log::get().note("edvr d3d11 proxy attached; module dir %S",
                           g_moduleDir->c_str());
 
     const std::string build = edvr::gameBuildVersion();
     if (edvr::gameBuildIsVerified()) {
-        edvr::Log::get().note("game build %s -- verified", build.c_str());
+        edvr::Log::get().note("game build %s -- this is the build the fix was "
+                              "developed against",
+                              build.c_str());
     } else {
+        // Not a warning. The fix finds its pass by shape, so a build it has never
+        // seen is the expected case, not a degraded one -- and saying otherwise
+        // would send people chasing a problem they do not have.
         edvr::Log::get().note(
-            "game build %s -- NOT a verified build. Everything that depends on a "
-            "shader hash was established against 330683 and will not match here; "
-            "those features check themselves and will disable rather than act on "
-            "the wrong resource. Observation-only features are unaffected.",
+            "game build %s -- not the build the fix was developed against (330683). "
+            "That is fine: the pass is found by what it does, not by which build "
+            "compiled it. If detection fails, the lines below say so and nothing is "
+            "touched.",
             build.empty() ? "(unreadable)" : build.c_str());
     }
 

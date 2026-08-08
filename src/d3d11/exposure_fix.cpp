@@ -59,6 +59,8 @@ struct State {
     std::unordered_map<uint64_t, bool> shapeVerdict;
     uint32_t detectStreak = 0;    // consecutive frames the candidate ran twice
     bool     announced = false;
+    uint64_t frames = 0;
+    bool     gaveUpNotice = false;
 
     uint32_t seenThisFrame = 0;
     ID3D11UnorderedAccessView* firstEye[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -73,6 +75,10 @@ struct State {
 // Consecutive frames a detected candidate must run exactly twice before the
 // fix acts on it.
 constexpr uint32_t kConfirmFrames = 5;
+
+// Frames to wait before reporting that detection found nothing. Long enough to
+// cover menus and loading, where the pass legitimately does not run.
+constexpr uint64_t kGiveUpFrames = 5000;
 
 State* g_state = nullptr;
 FaultBudget g_budget("exposureFix", 5);
@@ -300,6 +306,21 @@ void exposureFixFrameBoundary() {
     }
     s->seenThisFrame = 0;
     for (uint32_t i = 0; i < 4; ++i) s->firstEye[i] = nullptr;
+
+    // Say so when detection comes up empty. Otherwise a build where the shape
+    // stopped matching produces a log identical to one where the user never got
+    // into VR, and there is no way to tell those apart from a bug report.
+    ++s->frames;
+    if (!s->announced && !s->gaveUpNotice && s->frames >= kGiveUpFrames) {
+        s->gaveUpNotice = true;
+        Log::get().note(
+            "exposure fix: NOT ENGAGED after %llu frames -- no compute pass matched "
+            "the exposure shape (%zu distinct compute shaders examined). Nothing has "
+            "been touched and the game is stock. If this is a VR session at a bright "
+            "star and the eyes still differ, the pass has changed shape and the fix "
+            "needs updating; this log is the thing to report.",
+            static_cast<unsigned long long>(s->frames), s->shapeVerdict.size());
+    }
 }
 
 void toggleExposureFix() {
