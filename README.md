@@ -43,15 +43,35 @@ does not touch the network, your account, or anything the server sees — the
 change is purely how frames are drawn on your machine. It does not read or
 change gameplay state, and it does not interact with anti-cheat.
 
+## How it works
+
+Three hooks on the Direct3D immediate context — `CSSetShader`,
+`CSSetUnorderedAccessViews`, `Dispatch` — about 250 lines, all readable in one
+sitting. When the exposure dispatch runs for the second eye, the fix issues a
+`CopyResource` putting the first eye's exposure state over it.
+
+That is the whole intervention. Everything else in the repo is the `d3d11.dll`
+proxy plumbing needed to be present at all: forwarding every export to the real
+DLL, config parsing, and a small log.
+
 ## Game updates
 
-The fix identifies one specific compiled shader. That identification will break
-when Elite updates. When it does, EDVR checks the resource before touching it,
-finds it is not what it expects, disables itself, and writes the reason to
-`edvr_logs\`. It does not guess and it does not act on the wrong data.
+**The fix finds its target by what the pass does, not by which build compiled
+it.** It looks for a compute dispatch that writes a small buffer of exposure
+state and a tiny parameter strip, and that runs exactly twice per frame — once
+per eye. Both halves must hold for five consecutive frames before it acts.
 
-So after an update the likely outcome is "the fix quietly stops working", not
-anything worse. Verified against game build **330683 (4.4.0.3)**.
+That matters because the obvious alternative, pinning a shader's bytecode hash,
+breaks on every game update: a hash identifies one compiled shader and changes
+whenever the shaders are rebuilt. Detecting the shape should survive updates
+that a hash would not.
+
+If the shape ever stops matching, the fix does nothing and says so in
+`edvr_logs\`. If it ever matches the wrong pass, it still verifies that the two
+resources are the same kind and size before copying, and the log names the
+shader it settled on so you can pin it in `edvr.ini`.
+
+Developed against game build **330683 (4.4.0.3)**.
 
 Frontier's launcher may also remove `d3d11.dll` when it verifies the install.
 That is not a problem — it has simply uninstalled EDVR. Copy the file back.

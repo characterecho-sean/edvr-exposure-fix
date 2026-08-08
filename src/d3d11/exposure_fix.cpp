@@ -43,9 +43,22 @@ struct State {
     void* curUav[4] = {nullptr, nullptr, nullptr, nullptr};
 
     bool     enabled = false;
-    uint64_t targetHash = 0;
+    uint64_t targetHash = 0;      // pinned by config, or learned by detection
+    bool     pinned = false;      // true if the hash came from config
     uint32_t copyMask = 0xF;
     bool     copyBtoA = false;
+
+    // Shape detection.
+    //
+    // A bytecode hash identifies one compiled shader and changes whenever the
+    // game's shaders are rebuilt, so pinning one means the fix breaks on every
+    // update until somebody re-derives it. The pass's SHAPE is far more stable:
+    // it writes a small structured buffer of exposure state and a tiny
+    // parameter texture, and it runs once per eye. Detecting that costs one
+    // evaluation per distinct compute shader and then nothing.
+    std::unordered_map<uint64_t, bool> shapeVerdict;
+    uint32_t detectStreak = 0;    // consecutive frames the candidate ran twice
+    bool     announced = false;
 
     uint32_t seenThisFrame = 0;
     ID3D11UnorderedAccessView* firstEye[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -56,6 +69,10 @@ struct State {
     CRITICAL_SECTION lock{};
     bool lockReady = false;
 };
+
+// Consecutive frames a detected candidate must run exactly twice before the
+// fix acts on it.
+constexpr uint32_t kConfirmFrames = 5;
 
 State* g_state = nullptr;
 FaultBudget g_budget("exposureFix", 5);
@@ -137,6 +154,53 @@ void shareExposure(ID3D11DeviceContext* ctx, ID3D11UnorderedAccessView* const* f
     }
 }
 
+// Does the bound UAV set look like per-eye exposure state?
+//
+// Slot 0 is a small structured buffer holding the luminance range; slot 1 is a
+// tiny texture holding the tonemap parameters the rest of the frame reads. Both
+// are unusual enough that nothing else in the frame matches, and neither depends
+// on the shader's bytecode, so this survives the game being rebuilt.
+bool shapeLooksLikeExposure(void* const* uavs) {
+    auto sizeOf = [](void* view, bool wantBuffer, uint32_t* a, uint32_t* b) -> bool {
+        if (!view) return false;
+        ID3D11Resource* res = nullptr;
+        static_cast<ID3D11UnorderedAccessView*>(view)->GetResource(&res);
+        if (!res) return false;
+
+        D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+        res->GetType(&dim);
+        bool ok = false;
+        if (wantBuffer && dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+            D3D11_BUFFER_DESC d{};
+            static_cast<ID3D11Buffer*>(res)->GetDesc(&d);
+            *a = d.ByteWidth;
+            *b = d.StructureByteStride;
+            ok = true;
+        } else if (!wantBuffer && dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            D3D11_TEXTURE2D_DESC d{};
+            static_cast<ID3D11Texture2D*>(res)->GetDesc(&d);
+            *a = d.Width;
+            *b = d.Height;
+            ok = true;
+        }
+        res->Release();
+        return ok;
+    };
+
+    uint32_t bytes = 0, stride = 0;
+    if (!sizeOf(uavs[0], true, &bytes, &stride)) return false;
+    // A handful of floats of state. Bounded rather than exact, so a build that
+    // adds a field to it still matches.
+    if (bytes == 0 || bytes > 64) return false;
+
+    uint32_t w = 0, h = 0;
+    if (!sizeOf(uavs[1], false, &w, &h)) return false;
+    // A parameter strip: a few texels, one row.
+    if (h != 1 || w == 0 || w > 64) return false;
+
+    return true;
+}
+
 void STDMETHODCALLTYPE hookedCSSetShader(ID3D11DeviceContext* self, void* shader,
                                          ID3D11ClassInstance* const* inst, UINT n) {
     g_state->curCS = shader;
@@ -154,10 +218,33 @@ void STDMETHODCALLTYPE hookedCSSetUAVs(ID3D11DeviceContext* self, UINT start, UI
     s->realCSSetUAVs(self, start, n, uavs, counts);
 }
 
+// Is this dispatch the exposure pass? Pinned hash if configured, otherwise
+// shape detection, cached per shader so the cost is one evaluation each.
+bool isExposureDispatch() {
+    State* s = g_state;
+    if (!s->enabled || s->rejected) return false;
+
+    const uint64_t h = hashOf(s->curCS);
+    if (h == 0) return false;
+    if (s->targetHash != 0) return h == s->targetHash;
+    if (s->pinned) return false;   // pinned but not matching: do nothing
+
+    auto it = s->shapeVerdict.find(h);
+    if (it != s->shapeVerdict.end()) return it->second;
+
+    const bool match = shapeLooksLikeExposure(s->curUav);
+    s->shapeVerdict[h] = match;
+    if (match) {
+        Log::get().note("exposure fix: candidate compute shader %016llX matches the "
+                        "exposure-state shape; confirming across frames",
+                        static_cast<unsigned long long>(h));
+    }
+    return match;
+}
+
 void STDMETHODCALLTYPE hookedDispatch(ID3D11DeviceContext* self, UINT x, UINT y, UINT z) {
     State* s = g_state;
-    const bool isTarget = s->enabled && !s->rejected && s->targetHash != 0 &&
-                          hashOf(s->curCS) == s->targetHash;
+    const bool isTarget = isExposureDispatch();
 
     s->realDispatch(self, x, y, z);
     if (!isTarget) return;
@@ -169,9 +256,23 @@ void STDMETHODCALLTYPE hookedDispatch(ID3D11DeviceContext* self, UINT x, UINT y,
                 s->firstEye[i] = static_cast<ID3D11UnorderedAccessView*>(s->curUav[i]);
             }
         } else if (s->seenThisFrame == 2) {
+            // Running exactly twice a frame is the other half of the signature:
+            // once per eye. A shader that merely has the right resource shape
+            // but runs once, or five times, is something else. Detection waits
+            // for a few consecutive frames of that before touching anything;
+            // a pinned hash is trusted immediately.
+            if (!s->pinned && s->detectStreak < kConfirmFrames) return;
+
             ID3D11UnorderedAccessView* second[4];
             for (uint32_t i = 0; i < 4; ++i) {
                 second[i] = static_cast<ID3D11UnorderedAccessView*>(s->curUav[i]);
+            }
+            if (!s->announced) {
+                s->announced = true;
+                Log::get().note("exposure fix: confirmed compute shader %016llX runs "
+                                "once per eye. Pin it with fix.b1_exposure_cs if you "
+                                "want to skip detection.",
+                                static_cast<unsigned long long>(hashOf(s->curCS)));
             }
             shareExposure(self, s->firstEye, second);
         }
@@ -188,9 +289,17 @@ void registerShaderHash(void* shader, uint64_t hash) {
 }
 
 void exposureFixFrameBoundary() {
-    if (!g_state) return;
-    g_state->seenThisFrame = 0;
-    for (uint32_t i = 0; i < 4; ++i) g_state->firstEye[i] = nullptr;
+    State* s = g_state;
+    if (!s) return;
+    // Exactly two dispatches means one per eye. Anything else breaks the streak,
+    // so a shader that only sometimes runs twice never gets promoted.
+    if (s->seenThisFrame == 2) {
+        if (s->detectStreak < kConfirmFrames) ++s->detectStreak;
+    } else if (s->seenThisFrame != 0) {
+        s->detectStreak = 0;
+    }
+    s->seenThisFrame = 0;
+    for (uint32_t i = 0; i < 4; ++i) s->firstEye[i] = nullptr;
 }
 
 void toggleExposureFix() {
@@ -209,11 +318,6 @@ void installExposureFix(ID3D11Device* device) {
     if (!device || g_state) return;
 
     Config& cfg = Config::get();
-    const std::string hashText = cfg.getString("fix.b1_exposure_cs", "");
-    if (hashText.empty()) {
-        Log::get().note("exposure fix: no shader configured; not installing");
-        return;
-    }
 
     ID3D11DeviceContext* ctx = nullptr;
     device->GetImmediateContext(&ctx);
@@ -222,7 +326,13 @@ void installExposureFix(ID3D11Device* device) {
     g_state = new State();
     InitializeCriticalSection(&g_state->lock);
     g_state->lockReady = true;
-    g_state->targetHash = strtoull(hashText.c_str(), nullptr, 16);
+    // An empty hash means "find it yourself", which is the default and the
+    // reason this survives a game update.
+    const std::string hashText = cfg.getString("fix.b1_exposure_cs", "");
+    if (!hashText.empty()) {
+        g_state->targetHash = strtoull(hashText.c_str(), nullptr, 16);
+        g_state->pinned = g_state->targetHash != 0;
+    }
     g_state->enabled = cfg.getBool("fix.b1_share_exposure", true);
     g_state->copyMask =
         static_cast<uint32_t>(cfg.getInt("fix.b1_copy_uav_mask", 0xF)) & 0xF;
@@ -250,9 +360,11 @@ void installExposureFix(ID3D11Device* device) {
         return;
     }
 
-    Log::get().note("exposure fix installed on %p (%zu methods), currently %s",
+    Log::get().note("exposure fix installed on %p (%zu methods), currently %s, "
+                    "target %s",
                     static_cast<void*>(ctx), s.hook.executablePrefix(),
-                    s.enabled ? "ON" : "off");
+                    s.enabled ? "ON" : "off",
+                    s.pinned ? "pinned by config" : "detected automatically");
     ctx->Release();
 }
 
