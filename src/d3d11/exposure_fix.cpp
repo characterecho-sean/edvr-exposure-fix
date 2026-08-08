@@ -304,12 +304,17 @@ void exposureFixFrameBoundary() {
 
 void toggleExposureFix() {
     State* s = g_state;
-    if (!s || !s->hook.committed() || s->targetHash == 0) return;
+    // Deliberately does NOT require a pinned hash. It used to, from when one was
+    // mandatory, and making detection the default silently disabled the toggle:
+    // with nothing pinned, targetHash is zero and this returned immediately.
+    if (!s || !s->hook.committed()) return;
+
     s->enabled = !s->enabled;
     if (s->enabled) s->rejected = false;
-    Log::get().note("exposure fix toggled %s (applied %llu times so far)",
+    Log::get().note("exposure fix toggled %s (applied %llu times so far, target %s)",
                     s->enabled ? "ON" : "OFF",
-                    static_cast<unsigned long long>(s->applied));
+                    static_cast<unsigned long long>(s->applied),
+                    s->pinned ? "pinned" : (s->announced ? "detected" : "not yet found"));
 }
 
 bool exposureFixEnabled() { return g_state && g_state->enabled; }
