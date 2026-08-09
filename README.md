@@ -11,12 +11,15 @@
 > startup**, immediately, before it can write a log. Reported by a user running
 > ReShade 6.8.0 with EDHM v22.01.
 >
-> Loading another mod's DLL has to happen while Windows holds the loader lock,
-> which runs that mod's startup code at a point Windows does not support. It is
-> a design problem, not a tuning one. The setting has been removed from the new
-> repo rather than shipped again.
+> There were two causes, both since fixed **in the new repo, not here**: the
+> other mod was loaded while Windows held the loader lock, and — separately —
+> EDHM asks for `d3d11.dll` by name, gets EDVR back, and the two call each other
+> until the stack runs out.
 >
-> **Leave `real_dll` empty and everything else in v0.2.1 works normally.**
+> **Leave `real_dll` empty and everything else in v0.2.1 works normally.** If you
+> want EDHM or ReShade alongside, use
+> [edvr-unofficial-patch](https://github.com/characterecho-sean/edvr-unofficial-patch),
+> where it is confirmed working with EDHM (3Dmigoto 1.4.5).
 
 With a star or other bright light source visible to one eye and not the other,
 that eye goes noticeably dimmer than its partner. It is most obvious near a
