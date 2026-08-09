@@ -1,5 +1,23 @@
 # EDVR — per-eye brightness fix for Elite Dangerous: Odyssey in VR
 
+> ### ⚠️ Superseded by [edvr-unofficial-patch](https://github.com/characterecho-sean/edvr-unofficial-patch)
+>
+> New work happens there, and it includes this fix plus two more. The releases
+> below still work and stay downloadable, so existing links do not break.
+>
+> ### ⚠️ Do not use `[d3d11] real_dll` in v0.2.1
+>
+> The setting for running alongside EDHM or ReShade **crashes the game on
+> startup**, immediately, before it can write a log. Reported by a user running
+> ReShade 6.8.0 with EDHM v22.01.
+>
+> Loading another mod's DLL has to happen while Windows holds the loader lock,
+> which runs that mod's startup code at a point Windows does not support. It is
+> a design problem, not a tuning one. The setting has been removed from the new
+> repo rather than shipped again.
+>
+> **Leave `real_dll` empty and everything else in v0.2.1 works normally.**
+
 With a star or other bright light source visible to one eye and not the other,
 that eye goes noticeably dimmer than its partner. It is most obvious near a
 star: turn slightly and one eye's whole view darkens while the other stays
