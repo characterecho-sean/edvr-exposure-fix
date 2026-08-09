@@ -147,13 +147,24 @@ BOOL CALLBACK initOnceCallback(PINIT_ONCE, PVOID, PVOID*) {
             "against this machine's d3d11.dll with build.bat",
             g_missingExports, kExportCount);
     }
+    // What was actually loaded, asked of the module itself rather than inferred
+    // from the config. Those two can disagree -- a configured chain target that
+    // fails to load falls back to the system copy -- and reporting the intent as
+    // though it were the outcome is how a log ends up lying to the person
+    // reading it. loadRealModule's own note lands during the loader phase, when
+    // the log is not open yet, so this is the only record of it.
     const std::string realDllConfigured = cfg.getString("d3d11.real_dll", "");
-    if (!realDllConfigured.empty()) {
+    wchar_t realPath[MAX_PATH]{};
+    const DWORD n = g_realModule ? GetModuleFileNameW(g_realModule, realPath, MAX_PATH) : 0;
+    if (n == 0 || n >= MAX_PATH) wcscpy_s(realPath, L"(unknown)");
+
+    if (realDllConfigured.empty()) {
+        edvr::Log::get().note("forwarding to %S", realPath);
+    } else {
         edvr::Log::get().note(
             "d3d11.real_dll = %s -- chaining through another d3d11 proxy (EDHM, "
-            "ReShade). If that file could not be loaded, edvr_FATAL.txt next to the "
-            "game says why and this fell back to the system copy instead.",
-            realDllConfigured.c_str());
+            "ReShade). Actually forwarding to: %S",
+            realDllConfigured.c_str(), realPath);
     }
     edvr::breadcrumb("gfx: log open");
     return TRUE;

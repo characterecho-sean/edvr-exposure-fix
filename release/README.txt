@@ -91,8 +91,14 @@ that filename in the game folder at a time. To run both:
 3. In edvr.ini, under [d3d11], set real_dll = d3d11_chain.dll
 
 EDVR loads that file instead of Windows' own d3d11.dll and forwards every call
-through it, so both mods keep working. This needs a restart of the game; it is
-read once at load, not hot-reloaded like the rest of edvr.ini.
+through it, so both mods stay in the chain. This needs a restart of the game; it
+is read once at load, not hot-reloaded like the rest of edvr.ini.
+
+This has NOT been tested against a live EDHM or ReShade install. What is tested:
+EDVR reads real_dll and loads what it names, and a name it cannot load writes
+edvr_FATAL.txt and falls back to Windows' own copy rather than failing. The log
+records which DLL is actually being forwarded to -- check that first if it does
+not work.
 
 
 IF SOMETHING GOES WRONG

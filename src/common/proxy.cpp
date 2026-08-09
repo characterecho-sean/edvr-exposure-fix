@@ -152,20 +152,38 @@ std::string readConfigStringEarly(const std::wstring& moduleDir, const wchar_t* 
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return std::string();  // absent file: nothing configured
 
-    // Fixed stack buffer, not std::vector: edvr.ini is a few KB of hand-edited
-    // text, and a config that does not fit here is not one this early read
-    // needs to support -- the full Config parser picks up everything else
-    // once it is safe to use.
-    char buf[8192];
+    // The whole file, with the same 1 MB ceiling Config::parse uses.
+    //
+    // This read an 8 KB stack buffer at first, on the reasoning that an ini
+    // bigger than that was not worth supporting this early. It was worth
+    // supporting: a key past the cut-off is silently ignored, the loader takes
+    // the system DLL, and Config -- which does read the whole file -- then logs
+    // that chaining is in effect. The log ends up asserting the opposite of what
+    // happened, which is the one outcome a support path must never produce. The
+    // private repo's ini is already 9 KB.
+    //
+    // Heap here is not the hazard the stack buffer was avoiding: the loader lock
+    // and the heap lock are different locks, this function's own parse loop
+    // allocates a std::string per line regardless, and the caller has already
+    // done `new std::wstring` by the time it gets here.
+    const DWORD size = GetFileSize(f, nullptr);
+    if (size == INVALID_FILE_SIZE || size > (1u << 20)) {
+        CloseHandle(f);
+        return std::string();
+    }
+    std::vector<char> text(size + 1, 0);
     DWORD bytesRead = 0;
-    const BOOL ok = ReadFile(f, buf, sizeof(buf) - 1, &bytesRead, nullptr);
+    const BOOL ok = ReadFile(f, text.data(), size, &bytesRead, nullptr);
     CloseHandle(f);
     if (!ok) return std::string();
-    buf[bytesRead] = 0;
 
+    // Below is a copy of Config::parse's loop, and must stay one: the header
+    // comment promises a value read here matches the same value read later
+    // through Config, and that promise is only kept by the two agreeing line
+    // for line.
     std::string section;
-    const char* p = buf;
-    const char* end = buf + bytesRead;
+    const char* p = text.data();
+    const char* end = p + bytesRead;
     while (p < end) {
         const char* lineEnd = p;
         while (lineEnd < end && *lineEnd != '\n' && *lineEnd != '\r') ++lineEnd;
