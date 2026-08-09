@@ -86,10 +86,15 @@ void loaderPhase() {
 
     g_moduleDir = new std::wstring(edvr::moduleDirectory(g_selfModule));
 
-    // Chaining through another d3d11 proxy is configured in edvr.ini, which we
-    // cannot read here. Read it in the deferred phase and warn if it was set;
-    // the loader phase always takes the system copy.
-    g_realModule = edvr::loadRealModule(*g_moduleDir, "", L"d3d11.dll", L"d3d11.dll");
+    // Chaining through another d3d11 proxy (EDHM, ReShade): if edvr.ini's
+    // [d3d11] real_dll names one, load that instead of the system copy, and
+    // every export forwards through it in turn. Read with the loader-lock-safe
+    // reader, not the full Config parser -- that one's map-of-every-key init
+    // and file-change polling wait for ensureInitialised().
+    const std::string realDllOverride =
+        edvr::readConfigStringEarly(*g_moduleDir, L"edvr.ini", "d3d11.real_dll");
+    g_realModule =
+        edvr::loadRealModule(*g_moduleDir, realDllOverride, L"d3d11.dll", L"d3d11.dll");
     if (!g_realModule) {
         edvr::breadcrumb("gfx: FAILED to load real d3d11.dll");
         return;
@@ -142,11 +147,13 @@ BOOL CALLBACK initOnceCallback(PINIT_ONCE, PVOID, PVOID*) {
             "against this machine's d3d11.dll with build.bat",
             g_missingExports, kExportCount);
     }
-    if (!cfg.getString("d3d11.real_dll", "").empty()) {
+    const std::string realDllConfigured = cfg.getString("d3d11.real_dll", "");
+    if (!realDllConfigured.empty()) {
         edvr::Log::get().note(
-            "WARNING: d3d11.real_dll is set but cannot be honoured -- the real module "
-            "must be resolved under loader lock before config is readable. The system "
-            "d3d11.dll was used. Chaining needs a different mechanism.");
+            "d3d11.real_dll = %s -- chaining through another d3d11 proxy (EDHM, "
+            "ReShade). If that file could not be loaded, edvr_FATAL.txt next to the "
+            "game says why and this fell back to the system copy instead.",
+            realDllConfigured.c_str());
     }
     edvr::breadcrumb("gfx: log open");
     return TRUE;

@@ -81,6 +81,20 @@ Developed against game build 330683 (4.4.0.3). A different build is expected,
 not a problem; the log records which one you are on.
 
 
+RUNNING ALONGSIDE EDHM OR RESHADE
+
+EDHM and ReShade also work by becoming d3d11.dll, so only one of them can have
+that filename in the game folder at a time. To run both:
+
+1. Rename the other mod's d3d11.dll to something else, e.g. d3d11_chain.dll.
+2. Put EDVR's d3d11.dll in its place.
+3. In edvr.ini, under [d3d11], set real_dll = d3d11_chain.dll
+
+EDVR loads that file instead of Windows' own d3d11.dll and forwards every call
+through it, so both mods keep working. This needs a restart of the game; it is
+read once at load, not hot-reloaded like the rest of edvr.ini.
+
+
 IF SOMETHING GOES WRONG
 
 Delete d3d11.dll. The game returns to stock immediately.
