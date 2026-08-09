@@ -134,10 +134,23 @@ void writeFatalNote(const std::wstring& dir, const wchar_t* text) {
                                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
                                st.wSecond, text);
     if (n > 0) {
-        DWORD written = 0;
-        // UTF-16LE without a BOM appended is fine for a file that is only ever
-        // read by a human in a text editor.
-        WriteFile(f, line, static_cast<DWORD>(n * sizeof(wchar_t)), &written, nullptr);
+        // UTF-8, to match the log. This wrote raw UTF-16LE with no BOM, on the
+        // reasoning that a human in a text editor would cope. Half of them do
+        // not: PowerShell's Get-Content renders it as every character separated
+        // by a space, which is how it looked when this was found. Since this is
+        // the file someone is asked to paste when the game will not start, it
+        // has to survive being opened by whatever they happen to open it with.
+        //
+        // No BOM: the file is opened for append, so a second failure would put
+        // one in the middle. The content is ASCII apart from paths, and UTF-8 is
+        // what a modern editor assumes anyway.
+        char utf8[1024 * 3];
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, line, n, utf8, sizeof(utf8),
+                                              nullptr, nullptr);
+        if (bytes > 0) {
+            DWORD written = 0;
+            WriteFile(f, utf8, static_cast<DWORD>(bytes), &written, nullptr);
+        }
     }
     CloseHandle(f);
 }
