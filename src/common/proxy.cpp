@@ -142,6 +142,68 @@ void writeFatalNote(const std::wstring& dir, const wchar_t* text) {
     CloseHandle(f);
 }
 
+std::string readConfigStringEarly(const std::wstring& moduleDir, const wchar_t* iniName,
+                                  const char* dottedKey) {
+    if (moduleDir.size() + wcslen(iniName) + 2 > MAX_PATH) return std::string();
+    wchar_t path[MAX_PATH];
+    _snwprintf_s(path, _TRUNCATE, L"%s\\%s", moduleDir.c_str(), iniName);
+
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return std::string();  // absent file: nothing configured
+
+    // Fixed stack buffer, not std::vector: edvr.ini is a few KB of hand-edited
+    // text, and a config that does not fit here is not one this early read
+    // needs to support -- the full Config parser picks up everything else
+    // once it is safe to use.
+    char buf[8192];
+    DWORD bytesRead = 0;
+    const BOOL ok = ReadFile(f, buf, sizeof(buf) - 1, &bytesRead, nullptr);
+    CloseHandle(f);
+    if (!ok) return std::string();
+    buf[bytesRead] = 0;
+
+    std::string section;
+    const char* p = buf;
+    const char* end = buf + bytesRead;
+    while (p < end) {
+        const char* lineEnd = p;
+        while (lineEnd < end && *lineEnd != '\n' && *lineEnd != '\r') ++lineEnd;
+        std::string line(p, lineEnd);
+        p = lineEnd;
+        while (p < end && (*p == '\n' || *p == '\r')) ++p;
+
+        const size_t first = line.find_first_not_of(" \t");
+        if (first == std::string::npos) continue;
+        line = line.substr(first);
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+
+        if (line[0] == '[') {
+            const size_t close = line.find(']');
+            if (close != std::string::npos) section = line.substr(1, close - 1);
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        auto trim = [](std::string& s) {
+            const size_t a = s.find_first_not_of(" \t");
+            if (a == std::string::npos) { s.clear(); return; }
+            const size_t b = s.find_last_not_of(" \t");
+            s = s.substr(a, b - a + 1);
+        };
+        trim(key);
+        trim(val);
+        if (key.empty()) continue;
+
+        const std::string flat = section.empty() ? key : section + "." + key;
+        if (flat == dottedKey) return val;
+    }
+    return std::string();
+}
+
 HMODULE loadRealModule(const std::wstring& moduleDir, const std::string& configuredPath,
                        const wchar_t* systemFallback, const wchar_t* what) {
     if (!configuredPath.empty()) {

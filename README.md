@@ -76,6 +76,19 @@ Developed against game build **330683 (4.4.0.3)**.
 Frontier's launcher may also remove `d3d11.dll` when it verifies the install.
 That is not a problem — it has simply uninstalled EDVR. Copy the file back.
 
+## Running alongside EDHM or ReShade
+
+EDHM and ReShade also work by becoming `d3d11.dll`, so only one of them can
+have that filename in the game folder at a time. To run both:
+
+1. Rename the other mod's `d3d11.dll` to something else, e.g. `d3d11_chain.dll`.
+2. Put EDVR's `d3d11.dll` in its place.
+3. In `edvr.ini`, set `[d3d11] real_dll = d3d11_chain.dll`.
+
+EDVR loads that file instead of Windows' own `d3d11.dll` and forwards every
+call through it, so both mods keep working. Requires a restart of the game;
+this is read once at load, not hot-reloaded like the rest of `edvr.ini`.
+
 ## Build
 
 Needs Visual Studio 2022 with the C++ workload, and Python. Python is used only
